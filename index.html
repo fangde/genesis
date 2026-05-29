@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Genesis | WebGPU 3D Physics Simulation</title>
+    <meta name="description" content="Interactive 3D physics simulation environment powered by WebGPU with real-time gravity, collisions, and dynamic object spawning.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <style>
+        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+        :root {
+            --bg-primary: #06060f;
+            --bg-panel: rgba(8, 12, 28, 0.85);
+            --border-subtle: rgba(0, 220, 255, 0.08);
+            --border-glow: rgba(0, 220, 255, 0.25);
+            --accent: #00dcff;
+            --accent-dim: rgba(0, 220, 255, 0.15);
+            --accent-bright: #40e8ff;
+            --text-primary: #e8edf5;
+            --text-secondary: rgba(200, 215, 240, 0.6);
+            --danger: #ff4466;
+            --danger-dim: rgba(255, 68, 102, 0.15);
+            --success: #10b981;
+            --radius: 12px;
+            --radius-sm: 8px;
+        }
+        html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg-primary); font-family: 'Inter', system-ui, sans-serif; color: var(--text-primary); }
+        canvas#canvas { display: block; width: 100vw; height: 100vh; position: fixed; inset: 0; z-index: 0; }
+
+        /* ── Loading Screen ── */
+        #loading {
+            position: fixed; inset: 0; z-index: 2000;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background: var(--bg-primary);
+            transition: opacity 0.6s ease, visibility 0.6s;
+        }
+        #loading.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+        .loader-ring {
+            width: 56px; height: 56px;
+            border: 2.5px solid rgba(0, 220, 255, 0.08);
+            border-top-color: var(--accent);
+            border-radius: 50%;
+            animation: spin 0.9s linear infinite;
+        }
+        .loader-text { margin-top: 20px; font-size: 13px; font-weight: 500; letter-spacing: 3px; text-transform: uppercase; color: var(--text-secondary); }
+        .loader-sub { margin-top: 8px; font-size: 11px; color: rgba(200,215,240,0.3); font-family: 'JetBrains Mono', monospace; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* ── Error Screen ── */
+        #error {
+            position: fixed; inset: 0; z-index: 2000;
+            display: none; flex-direction: column; align-items: center; justify-content: center;
+            background: var(--bg-primary);
+        }
+        #error.show { display: flex; }
+        .error-icon { font-size: 48px; margin-bottom: 16px; }
+        .error-title { font-size: 20px; font-weight: 700; margin-bottom: 8px; }
+        .error-msg { font-size: 13px; color: var(--text-secondary); max-width: 400px; text-align: center; line-height: 1.6; }
+
+        /* ── UI Overlay ── */
+        #ui { position: fixed; inset: 0; z-index: 10; pointer-events: none; opacity: 0; transition: opacity 0.5s ease; }
+        #ui.visible { opacity: 1; }
+        #ui > * { pointer-events: auto; }
+
+        /* Header */
+        .header {
+            position: absolute; top: 20px; left: 24px;
+            display: flex; align-items: center; gap: 12px;
+        }
+        .header h1 { font-size: 18px; font-weight: 800; letter-spacing: 4px; color: var(--text-primary); }
+        .badge {
+            padding: 3px 10px; border-radius: 20px; font-size: 10px; font-weight: 600;
+            letter-spacing: 1.5px; text-transform: uppercase;
+            background: var(--accent-dim); color: var(--accent); border: 1px solid var(--border-glow);
+        }
+
+        /* Stats */
+        .stats {
+            position: absolute; top: 20px; right: 24px;
+            display: flex; gap: 16px;
+        }
+        .stat-item {
+            display: flex; flex-direction: column; align-items: flex-end;
+            background: var(--bg-panel); backdrop-filter: blur(24px);
+            padding: 8px 14px; border-radius: var(--radius-sm);
+            border: 1px solid var(--border-subtle);
+            min-width: 72px;
+        }
+        .stat-label { font-size: 9px; font-weight: 600; letter-spacing: 1.5px; text-transform: uppercase; color: var(--text-secondary); }
+        .stat-value { font-size: 20px; font-weight: 700; font-family: 'JetBrains Mono', monospace; color: var(--accent); }
+
+        /* ── Control Panel ── */
+        .control-panel {
+            position: absolute; top: 72px; left: 24px; width: 260px;
+            background: var(--bg-panel); backdrop-filter: blur(24px);
+            border-radius: var(--radius); border: 1px solid var(--border-subtle);
+            padding: 20px; display: flex; flex-direction: column; gap: 16px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+        }
+        .control-panel h2 { font-size: 11px; font-weight: 600; letter-spacing: 2px; text-transform: uppercase; color: var(--text-secondary); padding-bottom: 8px; border-bottom: 1px solid var(--border-subtle); }
+        .control-group { display: flex; flex-direction: column; gap: 6px; }
+        .control-group > label { font-size: 11px; font-weight: 500; color: var(--text-secondary); display: flex; justify-content: space-between; }
+        .control-group > label span { color: var(--accent); font-family: 'JetBrains Mono', monospace; font-size: 11px; }
+
+        /* Button Group */
+        .button-group { display: flex; gap: 4px; }
+        .type-btn {
+            flex: 1; padding: 7px 0; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);
+            background: transparent; color: var(--text-secondary); font-size: 11px; font-weight: 500;
+            font-family: 'Inter', sans-serif; cursor: pointer; transition: all 0.2s;
+        }
+        .type-btn:hover { border-color: var(--border-glow); color: var(--text-primary); }
+        .type-btn.active { background: var(--accent-dim); border-color: var(--border-glow); color: var(--accent); }
+
+        /* Range Slider */
+        input[type="range"] {
+            -webkit-appearance: none; width: 100%; height: 4px; border-radius: 2px;
+            background: rgba(0, 220, 255, 0.08); outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+            background: var(--accent); cursor: pointer; border: 2px solid var(--bg-primary);
+            box-shadow: 0 0 8px rgba(0, 220, 255, 0.4);
+            transition: transform 0.15s;
+        }
+        input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.2); }
+
+        /* Action Buttons */
+        .button-row { display: flex; gap: 8px; }
+        .action-btn {
+            flex: 1; padding: 9px 0; border-radius: var(--radius-sm);
+            font-size: 12px; font-weight: 600; font-family: 'Inter', sans-serif;
+            cursor: pointer; transition: all 0.2s; border: 1px solid transparent;
+            letter-spacing: 0.5px;
+        }
+        .action-btn.primary { background: var(--accent-dim); color: var(--accent); border-color: var(--border-glow); }
+        .action-btn.primary:hover { background: rgba(0, 220, 255, 0.25); box-shadow: 0 0 16px rgba(0, 220, 255, 0.15); }
+        .action-btn.danger { background: var(--danger-dim); color: var(--danger); border-color: rgba(255,68,102,0.2); }
+        .action-btn.danger:hover { background: rgba(255, 68, 102, 0.25); }
+
+        /* Toggle Switch */
+        .toggle-row { display: flex; justify-content: space-between; align-items: center; }
+        .toggle-row > label:first-child { font-size: 11px; font-weight: 500; color: var(--text-secondary); }
+        .switch { position: relative; width: 38px; height: 20px; cursor: pointer; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .switch .slider-track {
+            position: absolute; inset: 0; border-radius: 10px;
+            background: rgba(0,220,255,0.08); border: 1px solid var(--border-subtle);
+            transition: all 0.3s;
+        }
+        .switch .slider-track::before {
+            content: ''; position: absolute; left: 2px; top: 2px;
+            width: 14px; height: 14px; border-radius: 50%;
+            background: var(--text-secondary); transition: all 0.3s;
+        }
+        .switch input:checked + .slider-track { background: var(--accent-dim); border-color: var(--border-glow); }
+        .switch input:checked + .slider-track::before { transform: translateX(18px); background: var(--accent); box-shadow: 0 0 6px rgba(0,220,255,0.5); }
+
+        /* Instructions */
+        .instructions {
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+            display: flex; gap: 24px;
+            background: var(--bg-panel); backdrop-filter: blur(24px);
+            padding: 10px 24px; border-radius: 40px;
+            border: 1px solid var(--border-subtle);
+        }
+        .instructions span { font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
+        .instructions kbd {
+            display: inline-block; padding: 1px 6px; border-radius: 4px;
+            background: rgba(0,220,255,0.08); border: 1px solid var(--border-subtle);
+            font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--accent);
+            margin: 0 2px;
+        }
+
+        /* Responsive */
+        @media (max-width: 640px) {
+            .control-panel { width: 220px; padding: 14px; left: 12px; top: 64px; }
+            .instructions { gap: 12px; padding: 8px 16px; }
+            .header { left: 12px; top: 12px; }
+            .stats { right: 12px; top: 12px; }
+        }
+    </style>
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.171.0/build/three.webgpu.js",
+            "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.171.0/build/three.webgpu.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.171.0/examples/jsm/",
+            "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+        }
+    }
+    </script>
+</head>
+<body>
+
+    <!-- Loading Screen -->
+    <div id="loading">
+        <div class="loader-ring"></div>
+        <div class="loader-text">Initializing</div>
+        <div class="loader-sub">Requesting WebGPU adapter…</div>
+    </div>
+
+    <!-- Error Screen -->
+    <div id="error">
+        <div class="error-icon">⚠️</div>
+        <div class="error-title">WebGPU Not Available</div>
+        <div class="error-msg">Your browser does not support WebGPU. Please use a recent version of Chrome, Edge, or Firefox Nightly with WebGPU enabled.</div>
+    </div>
+
+    <!-- UI Overlay -->
+    <div id="ui">
+        <div class="header">
+            <h1>GENESIS</h1>
+            <div class="badge">WebGPU</div>
+        </div>
+
+        <div class="stats">
+            <div class="stat-item">
+                <span class="stat-label">FPS</span>
+                <span class="stat-value" id="fps-display">0</span>
+            </div>
+            <div class="stat-item">
+                <span class="stat-label">Objects</span>
+                <span class="stat-value" id="obj-count">0</span>
+            </div>
+        </div>
+
+        <div class="control-panel">
+            <h2>Simulation Controls</h2>
+
+            <div class="control-group">
+                <label>Spawn Shape</label>
+                <div class="button-group" id="shape-group">
+                    <button class="type-btn active" data-shape="cube">Cube</button>
+                    <button class="type-btn" data-shape="sphere">Sphere</button>
+                    <button class="type-btn" data-shape="cylinder">Cylinder</button>
+                </div>
+            </div>
+
+            <div class="control-group">
+                <label>Gravity <span id="gravity-val">9.8</span></label>
+                <input type="range" id="gravity-range" min="0" max="30" step="0.2" value="9.8">
+            </div>
+
+            <div class="control-group">
+                <label>Object Scale <span id="scale-val">1.0</span></label>
+                <input type="range" id="scale-range" min="0.3" max="2.5" step="0.1" value="1.0">
+            </div>
+
+            <div class="control-group">
+                <label>Bounciness <span id="bounce-val">0.4</span></label>
+                <input type="range" id="bounce-range" min="0" max="1" step="0.05" value="0.4">
+            </div>
+
+            <div class="button-row">
+                <button class="action-btn primary" id="spawn-btn">Spawn</button>
+                <button class="action-btn danger" id="reset-btn">Reset</button>
+            </div>
+
+            <div class="toggle-row">
+                <label>Auto Spawn</label>
+                <label class="switch">
+                    <input type="checkbox" id="auto-spawn-toggle">
+                    <span class="slider-track"></span>
+                </label>
+            </div>
+        </div>
+
+        <div class="instructions">
+            <span>🖱️ Click ground to spawn</span>
+            <span><kbd>Space</kbd> Random spawn</span>
+            <span><kbd>R</kbd> Reset</span>
+            <span>🖱️ Drag to orbit</span>
+        </div>
+    </div>
+
+    <canvas id="canvas"></canvas>
+
+    <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import * as CANNON from 'cannon-es';
+
+    /* ================================================================
+       CONFIG
+    ================================================================ */
+    const COLORS = [
+        0xff6b6b, 0x00dcff, 0x8b5cf6, 0xf59e0b, 0x10b981,
+        0xf43f5e, 0x3b82f6, 0xa78bfa, 0x34d399, 0xfbbf24,
+    ];
+    const MAX_OBJECTS  = 300;
+    const GROUND_SIZE  = 50;
+    const CLEANUP_Y    = -15;
+    const AUTO_SPAWN_INTERVAL = 400; // ms
+
+    /* ================================================================
+       STATE
+    ================================================================ */
+    let currentShape  = 'cube';
+    let gravityVal    = 9.8;
+    let scaleVal      = 1.0;
+    let bounceVal     = 0.4;
+    let autoSpawn     = false;
+    let lastAutoSpawn = 0;
+    const objects     = []; // { mesh, body, spawnTime }
+
+    /* ================================================================
+       DOM REFS
+    ================================================================ */
+    const canvas         = document.getElementById('canvas');
+    const loadingEl      = document.getElementById('loading');
+    const errorEl        = document.getElementById('error');
+    const uiEl           = document.getElementById('ui');
+    const fpsDisplay     = document.getElementById('fps-display');
+    const objCountEl     = document.getElementById('obj-count');
+    const gravityRange   = document.getElementById('gravity-range');
+    const gravityValEl   = document.getElementById('gravity-val');
+    const scaleRange     = document.getElementById('scale-range');
+    const scaleValEl     = document.getElementById('scale-val');
+    const bounceRange    = document.getElementById('bounce-range');
+    const bounceValEl    = document.getElementById('bounce-val');
+    const spawnBtn       = document.getElementById('spawn-btn');
+    const resetBtn       = document.getElementById('reset-btn');
+    const autoSpawnToggle = document.getElementById('auto-spawn-toggle');
+    const shapeGroup     = document.getElementById('shape-group');
+
+    /* ================================================================
+       WEBGPU CHECK
+    ================================================================ */
+    if (!navigator.gpu) {
+        loadingEl.classList.add('hidden');
+        errorEl.classList.add('show');
+        throw new Error('WebGPU not supported');
+    }
+
+    /* ================================================================
+       THREE.JS  —  RENDERER
+    ================================================================ */
+    const renderer = new THREE.WebGPURenderer({ canvas, antialias: true, alpha: false });
+    await renderer.init();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+
+    try {
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    } catch (_) { /* shadows may not be available */ }
+
+    /* ================================================================
+       SCENE & CAMERA
+    ================================================================ */
+    const scene  = new THREE.Scene();
+    scene.fog    = new THREE.Fog(0x06060f, 35, 80);
+    scene.background = new THREE.Color(0x06060f);
+
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 200);
+    camera.position.set(18, 14, 18);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.target.set(0, 1, 0);
+    controls.maxPolarAngle = Math.PI * 0.48;
+    controls.minDistance = 5;
+    controls.maxDistance = 60;
+
+    /* ================================================================
+       LIGHTING
+    ================================================================ */
+    const ambientLight = new THREE.AmbientLight(0x1a1a3e, 0.6);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    dirLight.position.set(12, 22, 10);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(2048, 2048);
+    dirLight.shadow.camera.left   = -20;
+    dirLight.shadow.camera.right  =  20;
+    dirLight.shadow.camera.top    =  20;
+    dirLight.shadow.camera.bottom = -20;
+    dirLight.shadow.camera.near   = 0.5;
+    dirLight.shadow.camera.far    = 60;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+
+    const pointCyan = new THREE.PointLight(0x00dcff, 1.2, 40);
+    pointCyan.position.set(-12, 8, -10);
+    scene.add(pointCyan);
+
+    const pointViolet = new THREE.PointLight(0x8b5cf6, 0.9, 40);
+    pointViolet.position.set(12, 6, 10);
+    scene.add(pointViolet);
+
+    const hemiLight = new THREE.HemisphereLight(0x1a1a3e, 0x06060f, 0.4);
+    scene.add(hemiLight);
+
+    /* ================================================================
+       GROUND  —  GRID TEXTURE
+    ================================================================ */
+    function createGridTexture() {
+        const size = 1024;
+        const c = document.createElement('canvas');
+        c.width = c.height = size;
+        const ctx = c.getContext('2d');
+
+        ctx.fillStyle = '#080c1c';
+        ctx.fillRect(0, 0, size, size);
+
+        const step = 64;
+        ctx.strokeStyle = 'rgba(0, 220, 255, 0.12)';
+        ctx.lineWidth = 1;
+        for (let i = 0; i <= size; i += step) {
+            ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, size); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(size, i); ctx.stroke();
+        }
+
+        // Brighter center cross
+        ctx.strokeStyle = 'rgba(0, 220, 255, 0.3)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(size / 2, 0); ctx.lineTo(size / 2, size); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, size / 2); ctx.lineTo(size, size / 2); ctx.stroke();
+
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(6, 6);
+        tex.anisotropy = renderer.capabilities?.maxAnisotropy ?? 4;
+        return tex;
+    }
+
+    const groundGeo = new THREE.PlaneGeometry(GROUND_SIZE * 2, GROUND_SIZE * 2);
+    const groundMat = new THREE.MeshStandardMaterial({
+        map: createGridTexture(),
+        roughness: 0.65,
+        metalness: 0.2,
+        envMapIntensity: 0.3,
+    });
+    const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+    groundMesh.rotation.x = -Math.PI / 2;
+    groundMesh.receiveShadow = true;
+    scene.add(groundMesh);
+
+    /* ================================================================
+       AMBIENT PARTICLES
+    ================================================================ */
+    const PARTICLE_COUNT = 600;
+    const pGeo = new THREE.BufferGeometry();
+    const pPos = new Float32Array(PARTICLE_COUNT * 3);
+    for (let i = 0; i < PARTICLE_COUNT * 3; i += 3) {
+        pPos[i]     = (Math.random() - 0.5) * 70;
+        pPos[i + 1] = Math.random() * 25;
+        pPos[i + 2] = (Math.random() - 0.5) * 70;
+    }
+    pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+    const pMat = new THREE.PointsMaterial({ color: 0x00dcff, size: 0.06, transparent: true, opacity: 0.45, sizeAttenuation: true });
+    const particles = new THREE.Points(pGeo, pMat);
+    scene.add(particles);
+
+    /* ================================================================
+       CANNON.JS  —  PHYSICS WORLD
+    ================================================================ */
+    const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -gravityVal, 0) });
+    world.broadphase = new CANNON.SAPBroadphase(world);
+    world.solver.iterations = 8;
+    world.allowSleep = true;
+
+    const defaultMat   = new CANNON.Material('default');
+    const contactMat   = new CANNON.ContactMaterial(defaultMat, defaultMat, {
+        friction: 0.4,
+        restitution: bounceVal,
+    });
+    world.addContactMaterial(contactMat);
+    world.defaultContactMaterial = contactMat;
+
+    const groundBody = new CANNON.Body({ type: CANNON.Body.STATIC, shape: new CANNON.Plane(), material: defaultMat });
+    groundBody.quaternion.setFromEulerAngles(-Math.PI / 2, 0, 0);
+    world.addBody(groundBody);
+
+    /* ================================================================
+       OBJECT SPAWNING
+    ================================================================ */
+    function randomColor() { return COLORS[Math.floor(Math.random() * COLORS.length)]; }
+
+    function spawnObject(shape, position) {
+        if (objects.length >= MAX_OBJECTS) return;
+
+        const s   = scaleVal * (0.4 + Math.random() * 0.4);
+        const col = randomColor();
+        let geometry, cannonShape;
+
+        switch (shape) {
+            case 'sphere':
+                geometry    = new THREE.SphereGeometry(s * 0.5, 28, 28);
+                cannonShape = new CANNON.Sphere(s * 0.5);
+                break;
+            case 'cylinder':
+                geometry    = new THREE.CylinderGeometry(s * 0.35, s * 0.35, s, 20);
+                cannonShape = new CANNON.Cylinder(s * 0.35, s * 0.35, s, 12);
+                break;
+            default: // cube
+                geometry    = new THREE.BoxGeometry(s, s, s);
+                cannonShape = new CANNON.Box(new CANNON.Vec3(s / 2, s / 2, s / 2));
+                break;
+        }
+
+        const material = new THREE.MeshStandardMaterial({
+            color: col,
+            roughness: 0.25,
+            metalness: 0.7,
+            emissive: col,
+            emissiveIntensity: 0.6,
+        });
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+
+        const body = new CANNON.Body({
+            mass: 1,
+            shape: cannonShape,
+            position: new CANNON.Vec3(position.x, position.y, position.z),
+            material: defaultMat,
+        });
+        // Give slight random velocity for visual interest
+        body.velocity.set((Math.random() - 0.5) * 2, 0, (Math.random() - 0.5) * 2);
+        body.angularVelocity.set(Math.random() * 2, Math.random() * 2, Math.random() * 2);
+        world.addBody(body);
+
+        objects.push({ mesh, body, spawnTime: performance.now() });
+    }
+
+    function removeObject(idx) {
+        const obj = objects[idx];
+        scene.remove(obj.mesh);
+        obj.mesh.geometry.dispose();
+        obj.mesh.material.dispose();
+        world.removeBody(obj.body);
+        objects.splice(idx, 1);
+    }
+
+    function resetScene() {
+        while (objects.length) removeObject(0);
+    }
+
+    /* ================================================================
+       RAYCASTING  —  CLICK TO SPAWN
+    ================================================================ */
+    const raycaster = new THREE.Raycaster();
+    const pointer   = new THREE.Vector2();
+
+    canvas.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        pointer.x =  (e.clientX / window.innerWidth)  * 2 - 1;
+        pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObject(groundMesh);
+        if (hits.length > 0) {
+            const p = hits[0].point;
+            spawnObject(currentShape, new THREE.Vector3(p.x, 6 + Math.random() * 3, p.z));
+        }
+    });
+
+    /* ================================================================
+       UI EVENT HANDLERS
+    ================================================================ */
+    // Shape selector
+    shapeGroup.addEventListener('click', (e) => {
+        const btn = e.target.closest('.type-btn');
+        if (!btn) return;
+        shapeGroup.querySelectorAll('.type-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentShape = btn.dataset.shape;
+    });
+
+    // Sliders
+    gravityRange.addEventListener('input', () => {
+        gravityVal = parseFloat(gravityRange.value);
+        gravityValEl.textContent = gravityVal.toFixed(1);
+        world.gravity.set(0, -gravityVal, 0);
+        // Wake all bodies so they respond to new gravity
+        objects.forEach(o => o.body.wakeUp());
+    });
+    scaleRange.addEventListener('input', () => {
+        scaleVal = parseFloat(scaleRange.value);
+        scaleValEl.textContent = scaleVal.toFixed(1);
+    });
+    bounceRange.addEventListener('input', () => {
+        bounceVal = parseFloat(bounceRange.value);
+        bounceValEl.textContent = bounceVal.toFixed(2);
+        contactMat.restitution = bounceVal;
+    });
+
+    // Buttons
+    spawnBtn.addEventListener('click', () => {
+        spawnObject(currentShape, new THREE.Vector3(
+            (Math.random() - 0.5) * 16, 8 + Math.random() * 4, (Math.random() - 0.5) * 16
+        ));
+    });
+    resetBtn.addEventListener('click', resetScene);
+    autoSpawnToggle.addEventListener('change', (e) => { autoSpawn = e.target.checked; });
+
+    // Keyboard
+    window.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'INPUT') return;
+        if (e.code === 'Space') {
+            e.preventDefault();
+            spawnObject(currentShape, new THREE.Vector3(
+                (Math.random() - 0.5) * 16, 8 + Math.random() * 4, (Math.random() - 0.5) * 16
+            ));
+        }
+        if (e.code === 'KeyR') resetScene();
+    });
+
+    // Resize
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    /* ================================================================
+       FPS COUNTER
+    ================================================================ */
+    let frameCount = 0, lastFpsTime = performance.now();
+    function updateFps() {
+        frameCount++;
+        const now = performance.now();
+        if (now - lastFpsTime >= 500) {
+            fpsDisplay.textContent = Math.round(frameCount / ((now - lastFpsTime) / 1000));
+            frameCount = 0;
+            lastFpsTime = now;
+        }
+    }
+
+    /* ================================================================
+       ANIMATION LOOP
+    ================================================================ */
+    const clock = new THREE.Clock();
+
+    // Hide loading, show UI
+    loadingEl.classList.add('hidden');
+    uiEl.classList.add('visible');
+
+    renderer.setAnimationLoop(() => {
+        const delta = Math.min(clock.getDelta(), 0.05);
+
+        /* Physics step */
+        world.step(1 / 60, delta, 3);
+
+        /* Sync meshes ↔ physics bodies */
+        const now = performance.now();
+        for (let i = objects.length - 1; i >= 0; i--) {
+            const o = objects[i];
+
+            // Cleanup fallen objects
+            if (o.body.position.y < CLEANUP_Y) {
+                removeObject(i);
+                continue;
+            }
+
+            o.mesh.position.copy(o.body.position);
+            o.mesh.quaternion.copy(o.body.quaternion);
+
+            // Emissive spawn glow — fade out over 0.8s
+            const age = (now - o.spawnTime) / 1000;
+            if (age < 0.8) {
+                o.mesh.material.emissiveIntensity = 0.6 * (1 - age / 0.8);
+            } else if (o.mesh.material.emissiveIntensity > 0) {
+                o.mesh.material.emissiveIntensity = 0;
+            }
+        }
+
+        /* Auto-spawn */
+        if (autoSpawn && now - lastAutoSpawn > AUTO_SPAWN_INTERVAL) {
+            spawnObject(currentShape, new THREE.Vector3(
+                (Math.random() - 0.5) * 16, 8 + Math.random() * 4, (Math.random() - 0.5) * 16
+            ));
+            lastAutoSpawn = now;
+        }
+
+        /* Ambient particles drift */
+        particles.rotation.y += 0.00015;
+
+        /* Subtle light animation */
+        const t = now * 0.001;
+        pointCyan.position.x   = Math.sin(t * 0.3) * 14;
+        pointCyan.position.z   = Math.cos(t * 0.3) * 14;
+        pointViolet.position.x = Math.cos(t * 0.25) * 12;
+        pointViolet.position.z = Math.sin(t * 0.25) * 12;
+
+        controls.update();
+        updateFps();
+        objCountEl.textContent = objects.length;
+
+        renderer.render(scene, camera);
+    });
+    </script>
+</body>
+</html>
